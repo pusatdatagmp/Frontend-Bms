@@ -1,0 +1,630 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { FileDown, Pencil } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
+import api from "@/lib/api";
+import { getInvoiceTheme } from "@/lib/invoiceThemes";
+import { extractErrorMessage, type Meta } from "@/lib/transaksiPembelian";
+import axios from "axios";
+import { useTandaTerimaItems } from "@/hooks/tanda-terima/useTandaTerimaItems";
+import { useTandaTerimaDetail } from "@/hooks/tanda-terima/useTandaTerimaDetail";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTemplateSurat } from "@/hooks/master/template-surat/useTemplateSurat";
+
+type TandaTerimaItem = {
+    id: number;
+    penjualan_item_id: number | null;
+    perusahaan_id: number | null;
+    perusahaan?: PerusahaanRef | null;
+    nama_barang: string;
+    qty: number | string;
+    satuan: string | null;
+    keterangan: string | null;
+};
+
+type PerusahaanRef = {
+    id: number;
+    nama_perusahaan: string;
+    alamat?: string | null;
+    nama_pic?: string | null;
+    tema_invoice?: string | null;
+    logo_url?: string | null;
+    logo_data_url?: string | null;
+};
+
+type TandaTerimaDetail = {
+    id: number;
+    nomor_tanda_terima: string;
+    nomor_surat_jalan: string;
+    no_po: string | null;
+    tanggal: string;
+    status: "draft" | "selesai" | "batal";
+    sppg?: { nama_sppg: string } | null;
+    armadaRef?: { nama_unit: string; no_pol: string } | null;
+    akuntan?: { nama: string } | null;
+    driver?: { nama: string } | null;
+    perusahaanRef?: {
+        id: number;
+        nama_perusahaan: string;
+        alamat: string;
+        nama_pic: string;
+        tema_invoice: string;
+        logo_url: string | null;
+    } | null;
+    perusahaan_logo_data_url?: string | null;
+    perusahaan_tema_invoice?: string | null;
+};
+
+type FormType = {
+    keterangan: string;
+};
+
+const initialForm: FormType = {
+    keterangan: "",
+};
+
+
+const initialMeta: Meta = {
+    current_page: 1,
+    last_page: 1,
+    per_page: 10,
+    total: 0,
+    from: null,
+    to: null,
+};
+
+const formatTanggal = (value: string) => {
+    if (!value) return "-";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleDateString("id-ID", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+    });
+};
+
+export default function Page() {
+    const params = useParams<{ id: string }>();
+    const router = useRouter();
+    const tandaTerimaId = Number(params.id);
+
+    const [submitting, setSubmitting] = useState(false);
+    const [errorMessage, setErrorMessage] = useState("");
+    const [successMessage, setSuccessMessage] = useState("");
+
+    const [searchInput, setSearchInput] = useState("");
+    const [search, setSearch] = useState("");
+    const [editTarget, setEditTarget] = useState<TandaTerimaItem | null>(null);
+    const [form, setForm] = useState<FormType>(initialForm);
+    const [sortField, setSortField] = useState<keyof TandaTerimaItem>("nama_barang");
+    const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
+    const [selectedCompanyKey, setSelectedCompanyKey] = useState<string | null>(null);
+    const [currentPage, setCurrentPage] = useState(1);
+    const perPage = 100;
+
+    const queryClient =
+        useQueryClient();
+
+    const detailQuery =
+        useTandaTerimaDetail(
+            tandaTerimaId
+        );
+
+    const itemsQuery =
+        useTandaTerimaItems(
+            tandaTerimaId,
+            {
+                search: search || undefined,
+                sort_field: sortField,
+                sort_order: sortOrder,
+                page: currentPage,
+                per_page: perPage,
+            }
+        );
+
+    const detail =
+        detailQuery.data ?? null;
+
+    const items =
+        itemsQuery.data?.data ?? [];
+
+    const meta =
+        itemsQuery.data?.meta ??
+        initialMeta;
+
+    const loading =
+        detailQuery.isPending ||
+        itemsQuery.isPending;
+
+    const { data: templateResponse } = useTemplateSurat({
+        jenis_dokumen: "tanda_terima",
+        per_page: 100,
+    });
+
+    const tandaTerimaTemplates =
+        templateResponse?.data ?? [];
+
+    const [showTemplateModal, setShowTemplateModal] =
+        useState(false);
+
+    const [selectedTemplateId, setSelectedTemplateId] =
+        useState<number | null>(null);
+
+    useEffect(() => {
+        const timeout = window.setTimeout(() => {
+            setSearch(searchInput.trim());
+            setCurrentPage(1);
+        }, 300);
+
+        return () => window.clearTimeout(timeout);
+    }, [searchInput]);
+
+
+    const resetForm = () => {
+        setForm(initialForm);
+        setErrorMessage("");
+        setEditTarget(null);
+    };
+
+    const handleEdit = (item: TandaTerimaItem) => {
+        setEditTarget(item);
+        setForm({
+            keterangan: item.keterangan ?? "",
+        });
+        setErrorMessage("");
+    };
+
+    const handleSubmit = async () => {
+        if (!editTarget) return;
+
+        try {
+            setSubmitting(true);
+            setErrorMessage("");
+            setSuccessMessage("");
+
+            await api.put(`/tanda-terima/${tandaTerimaId}/items/${editTarget.id}`, {
+                penjualan_item_id: editTarget.penjualan_item_id,
+                nama_barang: editTarget.penjualan_item_id ? undefined : editTarget.nama_barang,
+                qty: editTarget.penjualan_item_id ? undefined : Number(editTarget.qty),
+                satuan: editTarget.penjualan_item_id ? undefined : editTarget.satuan,
+                keterangan: form.keterangan || null,
+            });
+            setSuccessMessage("Keterangan item tanda terima berhasil diperbarui.");
+
+            resetForm();
+            await queryClient.invalidateQueries({
+                queryKey: [
+                    "tanda-terima-items",
+                    tandaTerimaId,
+                ],
+            });
+        } catch (error) {
+            if (axios.isAxiosError(error)) {
+                const apiErrors = error.response?.data?.errors;
+                if (apiErrors && typeof apiErrors === "object") {
+                    const mappedErrors: Record<string, string> = {};
+                    for (const key of Object.keys(apiErrors)) {
+                        const firstMessage = apiErrors[key]?.[0];
+                        if (typeof firstMessage === "string" && key in initialForm) {
+                            mappedErrors[key] = firstMessage;
+                        }
+                    }
+                    if (Object.keys(mappedErrors).length > 0) {
+                        setErrorMessage(Object.values(mappedErrors)[0]);
+                        setSuccessMessage("");
+                        return;
+                    }
+                }
+            }
+
+            setErrorMessage(extractErrorMessage(error));
+            setSuccessMessage("");
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    const totalPages = useMemo(() => Math.max(meta.last_page || 1, 1), [meta.last_page]);
+    const groupedItems = useMemo(() => {
+        const groups = new Map<string, { key: string; perusahaan: PerusahaanRef | null; items: TandaTerimaItem[] }>();
+
+        items.forEach((item: TandaTerimaItem) => {
+            const key = item.perusahaan_id ? String(item.perusahaan_id) : "tanpa-perusahaan";
+            if (!groups.has(key)) {
+                groups.set(key, {
+                    key,
+                    perusahaan: item.perusahaan ?? null,
+                    items: [],
+                });
+            }
+
+            groups.get(key)?.items.push(item);
+        });
+
+        return Array.from(groups.values());
+    }, [items]);
+
+    useEffect(() => {
+        if (groupedItems.length === 0) {
+            setSelectedCompanyKey(null);
+            return;
+        }
+
+        setSelectedCompanyKey((current) =>
+            current && groupedItems.some((group) => group.key === current)
+                ? current
+                : groupedItems[0].key
+        );
+    }, [groupedItems]);
+
+    const activeGroup = useMemo(
+        () => groupedItems.find((group) => group.key === selectedCompanyKey) ?? groupedItems[0] ?? null,
+        [groupedItems, selectedCompanyKey]
+    );
+
+    const handleExport = async () => {
+        if (!detail?.id || !selectedTemplateId) return;
+
+        const response = await api.get(
+            `/tanda-terima/${detail.id}/export-template`,
+            {
+                params: {
+                    template_id: selectedTemplateId,
+                },
+                responseType: "blob",
+            }
+        );
+
+        const blob = new Blob([response.data]);
+
+        const url =
+            window.URL.createObjectURL(blob);
+
+        // Format file
+        const nomorUrut =
+            detail?.nomor_tanda_terima ?? "000";
+
+        const namaSppg =
+            detail?.sppg?.nama_sppg ??
+            "TanpaSPPG";
+
+        const namaSppgFormat = namaSppg
+            .replace(/\s+/g, "")
+            .replace(/[\\/:*?"<>|]/g, "");
+
+        const tanggal = detail?.tanggal
+            ? new Date(detail.tanggal)
+            : new Date();
+
+        const tanggalFormat =
+            String(tanggal.getDate()).padStart(2, "0") +
+            String(tanggal.getMonth() + 1).padStart(2, "0") +
+            tanggal.getFullYear();
+
+        const a =
+            document.createElement("a");
+        a.href = url;
+        a.download =
+            `${nomorUrut}-TD${namaSppgFormat}${tanggalFormat}.docx`;
+
+
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        window.URL.revokeObjectURL(url);
+
+        setShowTemplateModal(false);
+    };
+
+    return (
+        <div className="p-6 space-y-6">
+            <div className="flex justify-between items-center">
+                <div>
+                    <h1 className="text-xl font-bold">Detail Tanda Terima #{tandaTerimaId}</h1>
+                    {detail ? (
+                        <p className="text-sm text-gray-600 mt-1">
+                            {detail.nomor_tanda_terima} | {detail.sppg?.nama_sppg ?? "-"} | {formatTanggal(detail.tanggal)}
+                        </p>
+                    ) : null}
+                </div>
+
+                <button
+                    onClick={() => router.back()}
+                    className="px-4 py-2 bg-gray-100 rounded-lg shadow"
+                >
+                    Kembali
+                </button>
+            </div>
+
+            {errorMessage && !editTarget ? (
+                <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                    {errorMessage}
+                </div>
+            ) : null}
+
+            {successMessage ? (
+                <div className="rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
+                    {successMessage}
+                </div>
+            ) : null}
+
+            <div className="flex items-center justify-between">
+                <input
+                    placeholder="Cari barang..."
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    className="border p-2 rounded-md w-1/4 min-w-60 bg-white shadow"
+                />
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                <div className="bg-white rounded-lg shadow p-4">
+                    <div className="flex items-center justify-between mb-3">
+                        <h2 className="font-semibold">Perusahaan</h2>
+                        <span className="text-xs text-gray-500">{groupedItems.length} data</span>
+                    </div>
+                    <div className="space-y-2">
+                        {loading ? (
+                            <div className="p-3 text-sm text-gray-500">Memuat perusahaan...</div>
+                        ) : groupedItems.length === 0 ? (
+                            <div className="p-3 text-sm text-gray-500">Belum ada perusahaan.</div>
+                        ) : groupedItems.map((group) => {
+                            const isActive = activeGroup?.key === group.key;
+                            const groupTheme = getInvoiceTheme(group.perusahaan?.tema_invoice ?? detail?.perusahaan_tema_invoice ?? detail?.perusahaanRef?.tema_invoice ?? "theme_01");
+
+                            return (
+                                <button
+                                    key={group.key}
+                                    onClick={() => setSelectedCompanyKey(group.key)}
+                                    className={`w-full text-left p-3 rounded-md border transition ${isActive
+                                        ? "bg-lime-100 border-primary shadow-sm"
+                                        : "bg-white hover:bg-gray-100 border-gray-200"
+                                        }`}
+                                >
+                                    <span className="flex items-center gap-2 font-medium">
+                                        <span
+                                            className="h-3 w-3 rounded-full"
+                                            style={{ backgroundColor: `rgb(${groupTheme.primary.join(",")})` }}
+                                        />
+                                        {group.perusahaan?.nama_perusahaan ?? "Tanpa Perusahaan"}
+                                    </span>
+                                    <span className="block text-xs text-gray-500">{group.items.length} item</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+
+                <div className="lg:col-span-2 bg-white rounded-lg shadow p-4">
+                    <div className="flex items-center justify-between mb-4">
+                        <div>
+                            <h2 className="font-semibold">
+                                Detail Barang ({activeGroup?.perusahaan?.nama_perusahaan ?? "Tanpa Perusahaan"})
+                            </h2>
+                            <p className="text-xs text-gray-500">
+                                Export PDF mengikuti logo dan tema perusahaan aktif.
+                            </p>
+                        </div>
+                        <button
+                            onClick={() =>
+                                setShowTemplateModal(true)
+                            }
+                            className="flex items-center gap-2 px-4 py-2 bg-green-600 text-xs font-semibold text-white rounded-md hover:bg-green-700"
+                        >
+                            <FileDown size={16} />
+                            Export
+                        </button>
+                    </div>
+
+                    <div className="overflow-auto">
+                        <table className="w-full text-sm">
+                            <thead className="bg-gray-100">
+                                <tr>
+                                    <th className="p-2 text-center">No</th>
+                                    <th className="p-2 text-left">Nama Barang</th>
+                                    <th className="p-2 text-center">Qty</th>
+                                    <th className="p-2 text-center">Satuan</th>
+                                    <th className="p-2 text-left">Keterangan</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {loading ? (
+                                    <tr>
+                                        <td colSpan={6} className="p-4 text-center text-gray-500">Memuat data...</td>
+                                    </tr>
+                                ) : !activeGroup ? (
+                                    <tr>
+                                        <td colSpan={6} className="p-4 text-center text-gray-500">Belum ada item tanda terima.</td>
+                                    </tr>
+                                ) : (
+                                    activeGroup.items.map((item, index) => (
+                                        <tr key={item.id} className="border-t">
+                                            <td className="p-2 text-center">{index + 1}</td>
+                                            <td className="p-2">{item.nama_barang}</td>
+                                            <td className="p-2 text-center">{Number(item.qty)}</td>
+                                            <td className="p-2 text-center">{item.satuan ?? "-"}</td>
+                                            <td className="p-2">{item.keterangan || "-"}</td>
+                                           
+                                        </tr>
+                                    ))
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+                <button
+                    disabled={currentPage === 1}
+                    onClick={() => setCurrentPage((prev) => prev - 1)}
+                    className="px-3 py-1 border rounded-md disabled:opacity-50"
+                >
+                    Prev
+                </button>
+
+                {Array.from({ length: totalPages }, (_, index) => (
+                    <button
+                        key={index}
+                        onClick={() => setCurrentPage(index + 1)}
+                        className={`px-3 py-1 border rounded-md ${currentPage === index + 1 ? "bg-primary text-white" : ""}`}
+                    >
+                        {index + 1}
+                    </button>
+                ))}
+
+                <button
+                    disabled={currentPage === totalPages}
+                    onClick={() => setCurrentPage((prev) => prev + 1)}
+                    className="px-3 py-1 border rounded-md disabled:opacity-50"
+                >
+                    Next
+                </button>
+            </div>
+
+            <AnimatePresence>
+                {editTarget ? (
+                    <Modal onClose={resetForm}>
+                        <motion.div className="bg-white rounded-lg p-6 w-full max-w-lg space-y-4">
+                            <h2 className="text-lg font-semibold">Edit Keterangan</h2>
+
+                            {errorMessage ? (
+                                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                                    {errorMessage}
+                                </div>
+                            ) : null}
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                                <div>
+                                    <p className="font-medium text-gray-600">Barang</p>
+                                    <p>{editTarget.nama_barang}</p>
+                                </div>
+                                <div>
+                                    <p className="font-medium text-gray-600">Qty</p>
+                                    <p>{Number(editTarget.qty)}</p>
+                                </div>
+                                <div>
+                                    <p className="font-medium text-gray-600">Satuan</p>
+                                    <p>{editTarget.satuan ?? "-"}</p>
+                                </div>
+                            </div>
+
+                            <div className="space-y-2">
+                                <label className="text-sm font-medium">Keterangan</label>
+                                <input
+                                    value={form.keterangan}
+                                    onChange={(e) => setForm({ ...form, keterangan: e.target.value })}
+                                    className="w-full border p-2 rounded-md"
+                                    placeholder="Masukkan keterangan"
+                                />
+                            </div>
+
+                            <div className="flex justify-end gap-2">
+                                <button
+                                    onClick={resetForm}
+                                    className="px-4 py-2 bg-gray-200 rounded-md"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    onClick={() => void handleSubmit()}
+                                    disabled={submitting}
+                                    className="px-4 py-2 bg-blue-700 text-white rounded-md disabled:opacity-50"
+                                >
+                                    {submitting ? "Menyimpan..." : "Simpan"}
+                                </button>
+                            </div>
+                        </motion.div>
+                    </Modal>
+                ) : null}
+            </AnimatePresence>
+
+            <AnimatePresence>
+                {showTemplateModal && (
+                    <Modal
+                        onClose={() =>
+                            setShowTemplateModal(false)
+                        }
+                    >
+                        <motion.div className="bg-white rounded-lg p-6 w-full max-w-md space-y-4">
+
+                            <h2 className="text-lg font-semibold">
+                                Pilih Template Tanda Terima
+                            </h2>
+
+                            <select
+                                value={selectedTemplateId ?? ""}
+                                onChange={(e) =>
+                                    setSelectedTemplateId(
+                                        Number(e.target.value)
+                                    )
+                                }
+                                className="w-full border rounded-md p-2"
+                            >
+                                <option value="">
+                                    -- Pilih Template --
+                                </option>
+
+                                {tandaTerimaTemplates.map(
+                                    (template) => (
+                                        <option
+                                            key={template.id}
+                                            value={template.id}
+                                        >
+                                            {template.nama_template}
+                                            {template.is_default
+                                                ? " (Default)"
+                                                : ""}
+                                        </option>
+                                    )
+                                )}
+                            </select>
+
+                            <div className="flex justify-end gap-2">
+                                <button
+                                    onClick={() =>
+                                        setShowTemplateModal(false)
+                                    }
+                                    className="px-4 py-2 bg-gray-200 rounded-md"
+                                >
+                                    Batal
+                                </button>
+
+                                <button
+                                    onClick={handleExport}
+                                    className="px-4 py-2 bg-green-600 text-white rounded-md"
+                                >
+                                    Export
+                                </button>
+                            </div>
+
+                        </motion.div>
+                    </Modal>
+                )}
+            </AnimatePresence>
+        </div>
+    );
+}
+
+function Modal({
+    children,
+
+}: {
+    children: React.ReactNode;
+    onClose: () => void;
+}) {
+    return (
+        <motion.div
+            className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+
+        >
+            <div onClick={(e) => e.stopPropagation()}>{children}</div>
+        </motion.div>
+    );
+}
+
+
